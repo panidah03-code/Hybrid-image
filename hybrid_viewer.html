@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hybrid Image (Teacher Shader)</title>
+<style>
+body{
+  margin:0;
+  background:#0b0d11;
+  color:#eee;
+  font-family:sans-serif;
+}
+#panel{
+  position:fixed;
+  top:10px;
+  left:10px;
+  z-index:10;
+  padding:10px 14px;
+  border-radius:10px;
+  background:rgba(0,0,0,0.6);
+  font-size:13px;
+}
+canvas{
+  display:block;
+  margin:0 auto;
+}
+</style>
+</head>
+<body>
+<div id="panel">
+  <!-- <b>Hybrid Image Viewer</b><br>
+  High-pass: <code>wolf high.png</code><br>
+  Low-pass: <code>cat low.png</code><br>
+  <small>Move mouse ↑↓ to adjust blending.</small> -->
+</div>
+<canvas id="glcanvas"></canvas>
+
+<!-- Vertex shader -->
+<script id="vs" type="x-shader/x-vertex">
+attribute vec2 aPos;
+varying vec2 vUV;
+void main(){
+  vUV = aPos*0.5+0.5;
+  gl_Position = vec4(aPos,0.0,1.0);
+}
+</script>
+
+<!-- Fragment shader (teacher's code) -->
+<script id="fs" type="x-shader/x-fragment">
+#ifdef GL_ES
+precision mediump float;
+#endif
+
+varying vec2 vUV;
+uniform vec2 u_resolution;
+uniform vec2 u_mouse;
+uniform float u_time;
+uniform sampler2D u_tex0; // high pass
+uniform sampler2D u_tex1; // low pass
+
+void main() {
+    vec2 st = vUV;
+    vec2 uv = st;
+    vec2 mouse = u_mouse / u_resolution;
+    vec2 texel = 1.0 / u_resolution;
+
+    // Multi-scale Gaussian kernels
+    float kernelSmall[9];
+    kernelSmall[0] = 1.0/16.0; kernelSmall[1] = 2.0/16.0; kernelSmall[2] = 1.0/16.0;
+    kernelSmall[3] = 2.0/16.0; kernelSmall[4] = 4.0/16.0; kernelSmall[5] = 2.0/16.0;
+    kernelSmall[6] = 1.0/16.0; kernelSmall[7] = 2.0/16.0; kernelSmall[8] = 1.0/16.0;
+
+    float kernelLarge[9];
+    kernelLarge[0] = 1.0/64.0; kernelLarge[1] = 6.0/64.0; kernelLarge[2] = 1.0/64.0;
+    kernelLarge[3] = 6.0/64.0; kernelLarge[4] = 36.0/64.0; kernelLarge[5] = 6.0/64.0;
+    kernelLarge[6] = 1.0/64.0; kernelLarge[7] = 6.0/64.0; kernelLarge[8] = 1.0/64.0;
+
+    vec2 offset[9];
+    offset[0] = vec2(-1, -1); offset[1] = vec2( 0, -1); offset[2] = vec2( 1, -1);
+    offset[3] = vec2(-1,  0); offset[4] = vec2( 0,  0); offset[5] = vec2( 1,  0);
+    offset[6] = vec2(-1,  1); offset[7] = vec2( 0,  1); offset[8] = vec2( 1,  1);
+
+    // Low pass: combine small and large blur on u_tex1
+    vec3 blurSmall = vec3(0.0);
+    vec3 blurLarge = vec3(0.0);
+    for (int i = 0; i < 9; i++) {
+        vec2 sampleUV = uv + offset[i] * texel;
+        blurSmall += texture2D(u_tex1, sampleUV).rgb * kernelSmall[i];
+        blurLarge += texture2D(u_tex1, sampleUV).rgb * kernelLarge[i];
+    }
+    vec3 lowpass = 0.5 * blurSmall + 0.5 * blurLarge;
+
+    // High pass: small kernel on u_tex0
+    float strength = 2.5;
+    float kernel[9];
+    kernel[0] = -1.0 * strength; kernel[1] = -1.0 * strength; kernel[2] = -1.0 * strength;
+    kernel[3] = -1.0 * strength; kernel[4] =  8.0 * strength; kernel[5] = -1.0 * strength;
+    kernel[6] = -1.0 * strength; kernel[7] = -1.0 * strength; kernel[8] = -1.0 * strength;
+    vec3 highpass = vec3(0.0);
+    for (int i = 0; i < 9; i++) {
+        vec2 sampleUV = uv + offset[i] * texel;
+        highpass += texture2D(u_tex0, sampleUV).rgb * kernel[i];
+    }
+
+    float lowpassWeight = 1.0 - 0.5 * mouse.y;
+    float highpassWeight = mouse.y + 0.5;
+    vec3 hybrid = lowpass * lowpassWeight + highpass * highpassWeight;
+    gl_FragColor = vec4(hybrid, 1.0);
+}
+</script>
+
+<script>
+// 🔹 Set your two images here (relative to this HTML file)
+const LOW_SRC  = "mid3/butterfly.png";   // low-pass image
+const HIGH_SRC = "mid3/owl.png"; // high-pass image
+
+const canvas = document.getElementById("glcanvas");
+const gl = canvas.getContext("webgl");
+
+// --- compile shaders ---
+function compile(type, src){
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    console.error(gl.getShaderInfoLog(s));
+  }
+  return s;
+}
+const vs = compile(gl.VERTEX_SHADER, document.getElementById("vs").text);
+const fs = compile(gl.FRAGMENT_SHADER, document.getElementById("fs").text);
+const prog = gl.createProgram();
+gl.attachShader(prog, vs);
+gl.attachShader(prog, fs);
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+// fullscreen quad
+const quad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER,
+  new Float32Array([-1,-1, 1,-1, -1,1, 1,-1, 1,1, -1,1]),
+  gl.STATIC_DRAW
+);
+const aPos = gl.getAttribLocation(prog, "aPos");
+gl.enableVertexAttribArray(aPos);
+gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+// uniforms
+const uRes   = gl.getUniformLocation(prog, "u_resolution");
+const uMouse = gl.getUniformLocation(prog, "u_mouse");
+const uTime  = gl.getUniformLocation(prog, "u_time");
+const start  = performance.now();
+
+let mouse = {x:0, y:0};
+
+canvas.addEventListener("mousemove", e => {
+  mouse.x = e.clientX;
+  mouse.y = canvas.height - e.clientY; // flip Y for shader mouse logic
+});
+
+function loadImage(src){
+  return new Promise((resolve, reject)=>{
+    const img = new Image();
+    img.onload = ()=>resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+function createTextureFromImage(img, unit){
+  const tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+
+  // ⭐ Fix upside-down textures
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  return tex;
+}
+
+// load both images then start rendering
+Promise.all([loadImage(HIGH_SRC), loadImage(LOW_SRC)])
+  .then(([imgHigh, imgLow]) => {
+    // set canvas size to match images (assume same size)
+    canvas.width  = imgHigh.width;
+    canvas.height = imgHigh.height;
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+
+    const texHigh = createTextureFromImage(imgHigh, 0);
+    const texLow  = createTextureFromImage(imgLow,  1);
+
+    gl.uniform1i(gl.getUniformLocation(prog,"u_tex0"), 0);
+    gl.uniform1i(gl.getUniformLocation(prog,"u_tex1"), 1);
+
+    render();
+  })
+  .catch(err => console.error("Error loading images:", err));
+
+function render(){
+  function loop(){
+    gl.clearColor(0.05,0.05,0.05,1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    gl.useProgram(prog);
+    gl.uniform2f(uRes, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.uniform2f(uMouse, mouse.x, mouse.y);
+    gl.uniform1f(uTime, (performance.now()-start)/1000);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    requestAnimationFrame(loop);
+  }
+  loop();
+}
+</script>
+</body>
+</html>
